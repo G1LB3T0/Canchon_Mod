@@ -52,6 +52,13 @@ public final class HardcoreConfig {
     public int nuclearExplosionRadius = 18;
     public int nuclearFuseTicks = 60;
 
+    public int chickenJockeyCheckMinutes = 20;
+    public double chickenJockeySpawnChance = 0.10;
+    public int chickenJockeySpawnDistance = 12;
+
+    public int tombProtectionMinutes = 7;
+    public double villagerPriceMultiplier = 2.5;
+
     public int goldenAppleCooldownSeconds = 120;
     public int enchantedGoldenAppleCooldownSeconds = 300;
 
@@ -97,12 +104,17 @@ public final class HardcoreConfig {
         nuclearSpawnDistance = Math.max(6, nuclearSpawnDistance);
         nuclearExplosionRadius = Math.max(3, nuclearExplosionRadius);
         nuclearFuseTicks = 60;
+        chickenJockeyCheckMinutes = Math.max(1, chickenJockeyCheckMinutes);
+        chickenJockeySpawnDistance = Math.max(6, chickenJockeySpawnDistance);
+        tombProtectionMinutes = Math.max(1, tombProtectionMinutes);
+        villagerPriceMultiplier = Math.max(1.0, villagerPriceMultiplier);
         lifePotionSuccessChance = clamp(lifePotionSuccessChance);
         lifePotionFailureChance = clamp(lifePotionFailureChance);
         lifePotionPoisonChance = clamp(lifePotionPoisonChance);
         totemFailureChance = clamp(totemFailureChance);
         specialMobChance = clamp(specialMobChance);
         nuclearSpawnChance = clamp(nuclearSpawnChance);
+        chickenJockeySpawnChance = clamp(chickenJockeySpawnChance);
     }
 
     private static double clamp(double value) {

@@ -10,6 +10,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 public final class HardcoreData {
@@ -18,6 +20,8 @@ public final class HardcoreData {
     public Map<String, PlayerData> players = new HashMap<>();
     public long pvpElapsedTicks;
     public long nuclearElapsedTicks;
+    public long chickenJockeyElapsedTicks;
+    public List<TombData> tombs = new ArrayList<>();
 
     private transient Path path;
 
@@ -31,6 +35,9 @@ public final class HardcoreData {
                     if (data.players == null) {
                         data.players = new HashMap<>();
                     }
+                    if (data.tombs == null) {
+                        data.tombs = new ArrayList<>();
+                    }
                     return data;
                 }
             }
@@ -42,6 +49,15 @@ public final class HardcoreData {
         data.path = path;
         data.save();
         return data;
+    }
+
+    public static final class TombData {
+        public String owner = "";
+        public String dimension = "";
+        public int x;
+        public int y;
+        public int z;
+        public long expiresAt;
     }
 
     public void save() {

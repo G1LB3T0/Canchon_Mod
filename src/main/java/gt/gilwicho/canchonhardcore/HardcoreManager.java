@@ -2,6 +2,8 @@ package gt.gilwicho.canchonhardcore;
 
 import gt.gilwicho.canchonhardcore.mixin.CreeperAccessor;
 import net.minecraft.ChatFormatting;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.component.DataComponents;
@@ -28,16 +30,30 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.animal.Animal;
+import net.minecraft.world.entity.animal.chicken.Chicken;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.skeleton.AbstractSkeleton;
 import net.minecraft.world.entity.monster.zombie.Zombie;
+import net.minecraft.world.entity.npc.villager.AbstractVillager;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.item.trading.ItemCost;
+import net.minecraft.world.item.trading.MerchantOffer;
+import net.minecraft.world.item.trading.MerchantOffers;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.Level;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -52,6 +68,8 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.Map;
@@ -66,6 +84,7 @@ public final class HardcoreManager {
     private final HardcoreData data;
     private final Map<UUID, AngryAnimal> angryAnimals = new HashMap<>();
     private final Set<UUID> sidebarInitialized = new HashSet<>();
+    private final List<Tomb> tombs = new ArrayList<>();
     private final Objective sidebarObjective;
     private long serverTicks;
 
@@ -83,6 +102,7 @@ public final class HardcoreManager {
                 ObjectiveCriteria.RenderType.INTEGER,
                 false,
                 BlankFormat.INSTANCE);
+        restoreTombs();
         long cycle = pvpCycleTicks();
         if (cycle > 0) {
             data.pvpElapsedTicks %= cycle;
@@ -91,6 +111,7 @@ public final class HardcoreManager {
 
     public static void start(MinecraftServer server) {
         instance = new HardcoreManager(server);
+        instance.configureExistingCreepers();
         instance.setupSidebar();
         instance.refreshSidebar();
         CanchonHardcore.LOGGER.info("Canchon Hardcore listo");
@@ -120,6 +141,7 @@ public final class HardcoreManager {
                         sidebarObjective, ClientboundSetObjectivePacket.METHOD_REMOVE));
             }
         }
+        saveTombs();
         data.save();
         instance = null;
     }
@@ -173,6 +195,25 @@ public final class HardcoreManager {
                 + " | Tiempo restante: " + formatTime(remaining)).withStyle(ChatFormatting.GOLD));
     }
 
+    public void onRespawn(ServerPlayer player) {
+        sidebarInitialized.remove(player.getUUID());
+        PlayerData playerData = getData(player);
+        boolean wasLocked = playerData.locked;
+        resetDayIfNeeded(playerData);
+
+        if (wasLocked && !playerData.locked && player.gameMode() == GameType.SPECTATOR) {
+            player.setGameMode(GameType.SURVIVAL);
+        }
+
+        applyMaxHealth(player, playerData);
+        if (playerData.locked || playerData.lives <= 0) {
+            playerData.locked = true;
+            player.setGameMode(GameType.SPECTATOR);
+        }
+        refreshTabList();
+        refreshSidebar();
+    }
+
     public void onDeath(ServerPlayer player) {
         PlayerData playerData = getData(player);
         resetDayIfNeeded(playerData);
@@ -198,10 +239,267 @@ public final class HardcoreManager {
         refreshSidebar();
     }
 
+    /**
+     * Captures the inventory before vanilla turns it into loose item entities.
+     * Returning false lets vanilla handle the death normally if there is no safe
+     * chest location or if the keepInventory gamerule is enabled.
+     */
+    public boolean captureDeathInventory(ServerPlayer player, ServerLevel level) {
+        if (level.getGameRules().get(GameRules.KEEP_INVENTORY)) {
+            return false;
+        }
+
+        List<ItemStack> items = new ArrayList<>();
+        for (int slot = 0; slot < player.getInventory().getContainerSize(); slot++) {
+            ItemStack stack = player.getInventory().getItem(slot);
+            if (!stack.isEmpty()) {
+                items.add(stack.copy());
+            }
+        }
+        if (items.isEmpty()) {
+            return false;
+        }
+
+        TombLocation location = findTombLocation(level, player.blockPosition(), items.size());
+        if (location == null) {
+            CanchonHardcore.LOGGER.warn("No se encontro espacio para la tumba de {}", player.getScoreboardName());
+            return false;
+        }
+
+        List<ChestBlockEntity> chests = new ArrayList<>();
+        for (BlockPos pos : location.positions) {
+            if (!level.setBlock(pos, Blocks.CHEST.defaultBlockState()
+                    .setValue(ChestBlock.FACING, Direction.NORTH)
+                    .setValue(ChestBlock.TYPE, ChestType.SINGLE), 3)) {
+                for (BlockPos placed : location.positions) {
+                    if (level.getBlockState(placed).is(Blocks.CHEST)) {
+                        level.removeBlock(placed, false);
+                    }
+                }
+                return false;
+            }
+            BlockEntity blockEntity = level.getBlockEntity(pos);
+            if (!(blockEntity instanceof ChestBlockEntity chest)) {
+                for (BlockPos placed : location.positions) {
+                    if (level.getBlockState(placed).is(Blocks.CHEST)) {
+                        level.removeBlock(placed, false);
+                    }
+                }
+                return false;
+            }
+            chests.add(chest);
+        }
+
+        int itemIndex = 0;
+        for (ChestBlockEntity chest : chests) {
+            for (int slot = 0; slot < chest.getContainerSize() && itemIndex < items.size(); slot++) {
+                chest.setItem(slot, items.get(itemIndex++));
+            }
+            chest.setChanged();
+        }
+
+        for (int slot = 0; slot < player.getInventory().getContainerSize(); slot++) {
+            player.getInventory().setItem(slot, ItemStack.EMPTY);
+        }
+
+        tombs.add(new Tomb(player.getUUID(), level.dimension(), location.positions,
+                level.getGameTime() + config.tombProtectionMinutes * 60L * 20L));
+        saveTombs();
+        player.sendSystemMessage(Component.literal("Tus objetos quedaron guardados en una tumba protegida durante "
+                + config.tombProtectionMinutes + " minutos.").withStyle(ChatFormatting.GOLD));
+        return true;
+    }
+
+    public InteractionResult onTombUse(Level level, Player player, BlockPos pos) {
+        Tomb tomb = findTomb(level, pos);
+        if (tomb == null) {
+            return InteractionResult.PASS;
+        }
+        if (isExpired(tomb, level)) {
+            tombs.remove(tomb);
+            return InteractionResult.PASS;
+        }
+        if (!player.getUUID().equals(tomb.owner)) {
+            player.sendSystemMessage(Component.literal("Esta tumba esta protegida y pertenece a otro jugador.")
+                    .withStyle(ChatFormatting.RED));
+            return InteractionResult.FAIL;
+        }
+        return InteractionResult.PASS;
+    }
+
+    public boolean canBreakTomb(Level level, Player player, BlockPos pos) {
+        Tomb tomb = findTomb(level, pos);
+        if (tomb == null) {
+            return true;
+        }
+        if (isExpired(tomb, level)) {
+            tombs.remove(tomb);
+            return true;
+        }
+        player.sendSystemMessage(Component.literal("No podes romper una tumba protegida.")
+                .withStyle(ChatFormatting.RED));
+        return false;
+    }
+
+    private Tomb findTomb(Level level, BlockPos pos) {
+        if (!(level instanceof ServerLevel serverLevel)) {
+            return null;
+        }
+        for (Tomb tomb : tombs) {
+            if (tomb.dimension.equals(serverLevel.dimension()) && tomb.positions.contains(pos)) {
+                return tomb;
+            }
+        }
+        return null;
+    }
+
+    private boolean isExpired(Tomb tomb, Level level) {
+        return level instanceof ServerLevel serverLevel && serverLevel.getGameTime() >= tomb.expiresAt;
+    }
+
+    private void tickTombs() {
+        Iterator<Tomb> iterator = tombs.iterator();
+        boolean changed = false;
+        while (iterator.hasNext()) {
+            Tomb tomb = iterator.next();
+            ServerLevel level = server.getLevel(tomb.dimension);
+            if (level == null || level.getGameTime() >= tomb.expiresAt) {
+                iterator.remove();
+                changed = true;
+            }
+        }
+        if (changed) {
+            saveTombs();
+            data.save();
+        }
+    }
+
+    private void restoreTombs() {
+        for (HardcoreData.TombData saved : data.tombs) {
+            try {
+                ResourceKey<Level> dimension = ResourceKey.create(Registries.DIMENSION,
+                        Identifier.parse(saved.dimension));
+                ServerLevel level = server.getLevel(dimension);
+                BlockPos pos = new BlockPos(saved.x, saved.y, saved.z);
+                if (level == null || level.getGameTime() >= saved.expiresAt
+                        || !level.getBlockState(pos).is(Blocks.CHEST)) {
+                    continue;
+                }
+                tombs.add(new Tomb(UUID.fromString(saved.owner), dimension, List.of(pos.immutable()), saved.expiresAt));
+            } catch (Exception error) {
+                CanchonHardcore.LOGGER.warn("Se ignoro una tumba guardada invalida", error);
+            }
+        }
+        saveTombs();
+    }
+
+    private void saveTombs() {
+        data.tombs.clear();
+        for (Tomb tomb : tombs) {
+            for (BlockPos pos : tomb.positions) {
+                HardcoreData.TombData saved = new HardcoreData.TombData();
+                saved.owner = tomb.owner.toString();
+                saved.dimension = tomb.dimension.identifier().toString();
+                saved.x = pos.getX();
+                saved.y = pos.getY();
+                saved.z = pos.getZ();
+                saved.expiresAt = tomb.expiresAt;
+                data.tombs.add(saved);
+            }
+        }
+    }
+
+    private TombLocation findTombLocation(ServerLevel level, BlockPos origin, int itemCount) {
+        int chestCount = Math.max(1, (itemCount + 26) / 27);
+        if (chestCount > 2) {
+            return null;
+        }
+
+        for (int radius = 0; radius <= 6; radius++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dz)) != radius) {
+                        continue;
+                    }
+                    BlockPos candidate = new BlockPos(origin.getX() + dx, origin.getY(), origin.getZ() + dz);
+                    TombLocation location = findTombLocationAt(level, candidate, chestCount);
+                    if (location != null) {
+                        return location;
+                    }
+                }
+            }
+        }
+
+        int surfaceRadius = 8;
+        for (int dx = -surfaceRadius; dx <= surfaceRadius; dx++) {
+            for (int dz = -surfaceRadius; dz <= surfaceRadius; dz++) {
+                int x = origin.getX() + dx;
+                int z = origin.getZ() + dz;
+                int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+                TombLocation location = findTombLocationAt(level, new BlockPos(x, y, z), chestCount);
+                if (location != null) {
+                    return location;
+                }
+            }
+        }
+        return null;
+    }
+
+    private TombLocation findTombLocationAt(ServerLevel level, BlockPos candidate, int chestCount) {
+        if (!canPlaceTombChest(level, candidate)) {
+            return null;
+        }
+        if (chestCount == 1) {
+            return new TombLocation(List.of(candidate.immutable()));
+        }
+
+        for (Direction direction : new Direction[]{Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST}) {
+            BlockPos second = candidate.relative(direction);
+            if (canPlaceTombChest(level, second)) {
+                return new TombLocation(List.of(candidate.immutable(), second.immutable()));
+            }
+        }
+        return null;
+    }
+
+    private boolean canPlaceTombChest(ServerLevel level, BlockPos pos) {
+        if (!level.getBlockState(pos).isAir() || !level.getFluidState(pos).isEmpty()) {
+            return false;
+        }
+        BlockPos below = pos.below();
+        return !level.getBlockState(below).isAir() && level.getFluidState(below).isEmpty();
+    }
+
+    public void scaleVillagerPrices(AbstractVillager villager, MerchantOffers offers) {
+        if (offers == null || villager.entityTags().contains("canchon_prices_scaled")) {
+            return;
+        }
+
+        for (int index = 0; index < offers.size(); index++) {
+            MerchantOffer offer = offers.get(index);
+            ItemCost costA = multiplyCost(offer.getItemCostA());
+            Optional<ItemCost> costB = offer.getItemCostB().map(this::multiplyCost);
+            MerchantOffer scaled = new MerchantOffer(costA, costB, offer.getResult().copy(),
+                    offer.getMaxUses(), offer.getXp(), offer.getPriceMultiplier());
+            scaled.setSpecialPriceDiff(offer.getSpecialPriceDiff());
+            for (int use = 0; use < offer.getUses(); use++) {
+                scaled.increaseUses();
+            }
+            offers.set(index, scaled);
+        }
+        villager.addTag("canchon_prices_scaled");
+    }
+
+    private ItemCost multiplyCost(ItemCost cost) {
+        int multipliedCount = (int) Math.ceil(cost.count() * config.villagerPriceMultiplier);
+        return new ItemCost(cost.item(), Math.max(1, multipliedCount), cost.components());
+    }
+
     public void tick() {
         serverTicks++;
         tickPvp();
         tickAngryAnimals();
+        tickTombs();
 
         if (!server.getPlayerList().getPlayers().isEmpty()) {
             data.nuclearElapsedTicks++;
@@ -211,6 +509,18 @@ public final class HardcoreManager {
                 for (ServerPlayer player : new ArrayList<>(server.getPlayerList().getPlayers())) {
                     if (player.isAlive() && random.nextDouble() < config.nuclearSpawnChance) {
                         spawnNuclearCreeper(player);
+                    }
+                }
+            }
+        }
+
+        if (!server.getPlayerList().getPlayers().isEmpty()) {
+            data.chickenJockeyElapsedTicks++;
+            if (data.chickenJockeyElapsedTicks >= config.chickenJockeyCheckMinutes * 60L * 20L) {
+                data.chickenJockeyElapsedTicks = 0;
+                for (ServerPlayer player : new ArrayList<>(server.getPlayerList().getPlayers())) {
+                    if (player.isAlive() && player.getRandom().nextDouble() < config.chickenJockeySpawnChance) {
+                        spawnChickenJockey(player);
                     }
                 }
             }
@@ -430,6 +740,11 @@ public final class HardcoreManager {
     }
 
     public void configureHostile(Entity entity, ServerLevel level) {
+        if (entity instanceof Creeper creeper) {
+            creeper.getEntityData().set(CreeperAccessor.canchon$getPoweredData(), true);
+            return;
+        }
+
         if (!(entity instanceof Mob mob) || (!(mob instanceof Zombie) && !(mob instanceof AbstractSkeleton))) {
             return;
         }
@@ -483,6 +798,16 @@ public final class HardcoreManager {
         mob.setItemSlot(EquipmentSlot.MAINHAND, weapon);
         mob.setDropChance(EquipmentSlot.MAINHAND, config.hostileItemDropChance);
         mob.setPersistenceRequired();
+    }
+
+    private void configureExistingCreepers() {
+        for (ServerLevel level : server.getAllLevels()) {
+            for (Entity entity : level.getAllEntities()) {
+                if (entity instanceof Creeper creeper) {
+                    creeper.getEntityData().set(CreeperAccessor.canchon$getPoweredData(), true);
+                }
+            }
+        }
     }
 
     public void onPassiveDamaged(LivingEntity entity, net.minecraft.world.damagesource.DamageSource source) {
@@ -542,6 +867,7 @@ public final class HardcoreManager {
         creeper.setInvulnerable(true);
         creeper.setSwellDir(1);
         creeper.addTag("canchon_nuclear");
+        creeper.getEntityData().set(CreeperAccessor.canchon$getPoweredData(), true);
         ((CreeperAccessor) creeper).canchon$setExplosionRadius(config.nuclearExplosionRadius);
         ((CreeperAccessor) creeper).canchon$setMaxSwell(config.nuclearFuseTicks);
         level.addFreshEntity(creeper);
@@ -550,6 +876,37 @@ public final class HardcoreManager {
                 "ALERTA: Un creeper nuclear aparecio cerca de " + player.getScoreboardName() + ". CORRAN.")
                 .withStyle(ChatFormatting.DARK_RED, ChatFormatting.BOLD), false);
         return creeper;
+    }
+
+    private void spawnChickenJockey(ServerPlayer player) {
+        ServerLevel level = (ServerLevel) player.level();
+        RandomSource random = level.getRandom();
+        double angle = random.nextDouble() * Math.PI * 2.0;
+        int x = player.blockPosition().getX() + (int) Math.round(Math.cos(angle) * config.chickenJockeySpawnDistance);
+        int z = player.blockPosition().getZ() + (int) Math.round(Math.sin(angle) * config.chickenJockeySpawnDistance);
+        int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+
+        Chicken chicken = EntityTypes.CHICKEN.create(level, EntitySpawnReason.EVENT);
+        Zombie zombie = EntityTypes.ZOMBIE.create(level, EntitySpawnReason.EVENT);
+        if (chicken == null || zombie == null) {
+            return;
+        }
+
+        chicken.setPos(x + 0.5, y, z + 0.5);
+        zombie.setPos(x + 0.5, y + 0.1, z + 0.5);
+        zombie.setBaby(true);
+        zombie.setTarget(player);
+        chicken.setPersistenceRequired();
+        zombie.setPersistenceRequired();
+        chicken.addTag("canchon_chicken_jockey");
+        zombie.addTag("canchon_chicken_jockey");
+        level.addFreshEntity(chicken);
+        level.addFreshEntity(zombie);
+        zombie.startRiding(chicken);
+
+        server.getPlayerList().broadcastSystemMessage(Component.literal(
+                "ALERTA: Un Chicken Jockey aparecio cerca de " + player.getScoreboardName() + ".")
+                .withStyle(ChatFormatting.DARK_RED, ChatFormatting.BOLD), false);
     }
 
     public void setLives(ServerPlayer player, int lives) {
@@ -700,5 +1057,23 @@ public final class HardcoreManager {
 
     private record MobTier(String name, ChatFormatting color, int enchantLevel, double health,
                            double speedMultiplier) {
+    }
+
+    private record TombLocation(List<BlockPos> positions) {
+    }
+
+    private static final class Tomb {
+        private final UUID owner;
+        private final net.minecraft.resources.ResourceKey<Level> dimension;
+        private final List<BlockPos> positions;
+        private final long expiresAt;
+
+        private Tomb(UUID owner, net.minecraft.resources.ResourceKey<Level> dimension,
+                     List<BlockPos> positions, long expiresAt) {
+            this.owner = owner;
+            this.dimension = dimension;
+            this.positions = positions;
+            this.expiresAt = expiresAt;
+        }
     }
 }

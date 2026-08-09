@@ -9,6 +9,8 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
+import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
@@ -46,7 +48,7 @@ public final class CanchonHardcore implements ModInitializer {
 
         ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer, newPlayer, alive) -> {
             if (HardcoreManager.isReady()) {
-                HardcoreManager.get().onJoin(newPlayer);
+                HardcoreManager.get().onRespawn(newPlayer);
             }
         });
 
@@ -74,6 +76,16 @@ public final class CanchonHardcore implements ModInitializer {
             }
             return HardcoreManager.get().onUseItem(player, player.getItemInHand(hand));
         });
+
+        UseBlockCallback.EVENT.register((player, level, hand, hit) -> {
+            if (!level.isClientSide() && HardcoreManager.isReady()) {
+                return HardcoreManager.get().onTombUse(level, player, hit.getBlockPos());
+            }
+            return net.minecraft.world.InteractionResult.PASS;
+        });
+
+        PlayerBlockBreakEvents.BEFORE.register((level, player, pos, state, blockEntity) ->
+                !HardcoreManager.isReady() || HardcoreManager.get().canBreakTomb(level, player, pos));
 
         registerCommands();
         LOGGER.info("Canchon Hardcore registrado");
