@@ -1,0 +1,26 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "GGG",
+    "GPG",
+    "GGG"
+  ],
+  "key": {
+    "G": "minecraft:gold_block",
+    "P": "minecraft:potion"
+  },
+  "result": {
+    "count": 1,
+    "components": {
+      "minecraft:custom_data": {
+        "canchon_life_potion": true
+      },
+      "minecraft:custom_name": {
+        "color": "light_purple",
+        "italic": false,
+        "text": "Pocion de Vida"
+      }
+    },
+    "id": "minecraft:potion"
+  }
+}

@@ -1,0 +1,26 @@
+{
+	"schemaVersion": 1,
+	"id": "canchonhardcore",
+	"version": "${version}",
+	"name": "Canchon Hardcore",
+	"description": "Reglas hardcore personalizadas para CanchonHardSex en Exaroton.",
+	"authors": [
+		"GilWicho0918"
+	],
+	"license": "CC0-1.0",
+	"environment": "server",
+	"entrypoints": {
+		"main": [
+			"gt.gilwicho.canchonhardcore.CanchonHardcore"
+		]
+	},
+	"mixins": [
+		"canchonhardcore.mixins.json"
+	],
+	"depends": {
+		"fabricloader": ">=0.19.3",
+		"minecraft": "~26.2",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}
